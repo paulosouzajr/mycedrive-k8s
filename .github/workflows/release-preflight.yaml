@@ -1,0 +1,131 @@
+name: Release Preflight
+
+# Validates a selected commit without pushing images, changing gh-pages, or
+# creating a tag/release. Run it from the candidate ref before authorizing a
+# production v* tag.
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_version:
+        description: Release version to validate (for example, 0.3.0 or v0.3.0)
+        required: true
+        type: string
+
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout candidate
+        uses: actions/checkout@v4
+
+      - name: Resolve candidate identity
+        id: candidate
+        run: |
+          release_version="${{ inputs.release_version }}"
+          release_version="${release_version#v}"
+          {
+            echo "tag=preflight-${GITHUB_SHA}"
+            echo "chart_version=${release_version}-rc.${GITHUB_SHA::7}"
+            echo "app_version=${release_version}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build candidate images without publishing
+        run: |
+          docker build --tag mycedrive/go-agent:${{ steps.candidate.outputs.tag }} go-agent
+          docker build \
+            --build-arg AGENT_IMAGE=mycedrive/go-agent:${{ steps.candidate.outputs.tag }} \
+            --tag mycedrive/dmtcp:${{ steps.candidate.outputs.tag }} \
+            dmtcp
+          docker build --tag mycedrive/operator:${{ steps.candidate.outputs.tag }} operator
+          docker build --tag mycedrive/mosquitto:${{ steps.candidate.outputs.tag }} examples/mosquitto_d
+
+      - name: Install Helm
+        uses: azure/setup-helm@v5
+
+      - name: Validate and package the candidate chart
+        run: |
+          mkdir -p .chart-output
+          helm lint deployment/operator
+          helm template preflight deployment/operator > /dev/null
+          helm package deployment/operator \
+            --version "${{ steps.candidate.outputs.chart_version }}" \
+            --app-version "${{ steps.candidate.outputs.app_version }}" \
+            --destination .chart-output
+          sha256sum .chart-output/*.tgz
+
+      - name: Create kind cluster
+        uses: helm/kind-action@v1
+        with:
+          cluster_name: kind
+
+      - name: Load the candidate operator image
+        run: kind load docker-image mycedrive/operator:${{ steps.candidate.outputs.tag }}
+
+      - name: Install candidate chart
+        run: |
+          helm install mycedrive-operator deployment/operator \
+            --namespace mig-ready --create-namespace \
+            --set image.repository=mycedrive/operator \
+            --set image.tag=${{ steps.candidate.outputs.tag }} \
+            --set image.pullPolicy=Never \
+            --wait --timeout 180s
+
+      - name: CRDs are served
+        run: |
+          kubectl wait --for=condition=Established crd/migratableworkloads.mycedrive.io --timeout=60s
+          kubectl wait --for=condition=Established crd/migrations.mycedrive.io --timeout=60s
+
+      - name: Operator REST health and readiness answer
+        run: |
+          kubectl -n mig-ready port-forward svc/mycedrive-operator 18080:80 &
+          port_forward_pid=$!
+          trap 'kill "$port_forward_pid" 2>/dev/null || true' EXIT
+          for endpoint in healthz ready; do
+            for attempt in $(seq 1 15); do
+              if curl -fsS "http://127.0.0.1:18080/${endpoint}"; then
+                break
+              fi
+              if [ "$attempt" -eq 15 ]; then
+                echo "${endpoint} did not return HTTP 200" >&2
+                exit 1
+              fi
+              sleep 2
+            done
+          done
+
+      - name: MigratableWorkload is reconciled
+        run: |
+          kubectl create deployment smoke-app --image=registry.k8s.io/pause:3.9 -n mig-ready
+          cat <<EOF | kubectl apply -f -
+          apiVersion: mycedrive.io/v1alpha1
+          kind: MigratableWorkload
+          metadata:
+            name: smoke-app
+            namespace: mig-ready
+          spec:
+            workloadRef:
+              kind: Deployment
+              name: smoke-app
+            processMigration: true
+            volumeMigration: true
+          EOF
+          for _ in $(seq 1 30); do
+            phase=$(kubectl get mw -n mig-ready smoke-app -o 'jsonpath={.status.phase}')
+            observed_generation=$(kubectl get mw -n mig-ready smoke-app -o 'jsonpath={.status.observedGeneration}')
+            if [ "$phase" = "Ready" ] && [ "$observed_generation" = "1" ]; then
+              kubectl get mw -n mig-ready smoke-app
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "MigratableWorkload was not reconciled to Ready" >&2
+          kubectl get mw -n mig-ready smoke-app -o yaml
+          exit 1
+
+      - name: Dump diagnostics on failure
+        if: failure()
+        run: |
+          kubectl get pods -A
+          kubectl -n mig-ready describe deploy mycedrive-operator || true
+          kubectl -n mig-ready logs deploy/mycedrive-operator --tail=200 || true

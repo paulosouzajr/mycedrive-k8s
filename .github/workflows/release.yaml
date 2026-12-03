@@ -3,93 +3,136 @@ name: Release
 # Cut a release by pushing a semver tag:
 #   git tag v0.3.0 && git push origin v0.3.0
 #
-# This publishes matching versioned images, a Helm chart to gh-pages, and a
-# GitHub Release containing the chart archive. DMTCP explicitly consumes the
-# agent image built in the same release rather than an unrelated :dev image.
+# This publishes non-overwriting versioned images, a Helm chart to gh-pages,
+# and a GitHub Release containing the chart archive. Mutable :latest tags move
+# only after every versioned artifact and the release record are available.
 
 on:
   push:
     tags: ['v*']
 
+concurrency:
+  # Serializing all releases prevents two valid tags from interleaving their
+  # mutable :latest promotion. Do not cancel an in-progress publication.
+  group: release-publication
+  cancel-in-progress: false
+
 jobs:
+  validate-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate release tag and Docker tag compatibility
+        id: ver
+        shell: bash
+        run: |
+          set -euo pipefail
+          semver='v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?'
+          if [[ ! "${GITHUB_REF_NAME}" =~ ^${semver}$ ]]; then
+            echo "Release tags must be strict vMAJOR.MINOR.PATCH SemVer with an optional Docker-compatible prerelease suffix; build metadata is not supported." >&2
+            exit 1
+          fi
+          echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_PASSWORD }}
+
+      - name: Refuse to overwrite an existing release image
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for image in go-agent operator dmtcp mosquitto; do
+            status=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+              "https://hub.docker.com/v2/repositories/mycedrive/${image}/tags/${VERSION}/")
+            case "$status" in
+              404) ;;
+              200)
+                echo "refusing to overwrite an existing release image: mycedrive/${image}:${VERSION}" >&2
+                exit 1
+                ;;
+              *)
+                echo "could not verify whether mycedrive/${image}:${VERSION} already exists (HTTP ${status})" >&2
+                exit 1
+                ;;
+            esac
+          done
+
   agent:
+    needs: validate-release
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKER_PASSWORD }}
       - id: ver
         run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
-      - uses: docker/build-push-action@v5
+      - uses: docker/build-push-action@v7
         with:
           context: go-agent
           push: true
-          tags: |
-            mycedrive/go-agent:${{ steps.ver.outputs.version }}
-            mycedrive/go-agent:latest
+          tags: mycedrive/go-agent:${{ steps.ver.outputs.version }}
 
   operator:
+    needs: validate-release
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKER_PASSWORD }}
       - id: ver
         run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
-      - uses: docker/build-push-action@v5
+      - uses: docker/build-push-action@v7
         with:
           context: operator
           push: true
-          tags: |
-            mycedrive/operator:${{ steps.ver.outputs.version }}
-            mycedrive/operator:latest
+          tags: mycedrive/operator:${{ steps.ver.outputs.version }}
 
   dmtcp:
-    needs: agent
+    needs: [validate-release, agent]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKER_PASSWORD }}
       - id: ver
         run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
-      - uses: docker/build-push-action@v5
+      - uses: docker/build-push-action@v7
         with:
           context: dmtcp
           push: true
           build-args: |
             AGENT_IMAGE=mycedrive/go-agent:${{ steps.ver.outputs.version }}
-          tags: |
-            mycedrive/dmtcp:${{ steps.ver.outputs.version }}
-            mycedrive/dmtcp:latest
+          tags: mycedrive/dmtcp:${{ steps.ver.outputs.version }}
 
   mosquitto-example:
+    needs: validate-release
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKER_PASSWORD }}
       - id: ver
         run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
-      - uses: docker/build-push-action@v5
+      - uses: docker/build-push-action@v7
         with:
           context: examples/mosquitto_d
           push: true
-          tags: |
-            mycedrive/mosquitto:${{ steps.ver.outputs.version }}
-            mycedrive/mosquitto:latest
+          tags: mycedrive/mosquitto:${{ steps.ver.outputs.version }}
 
   chart:
     runs-on: ubuntu-latest
@@ -137,7 +180,61 @@ jobs:
           git push origin gh-pages
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: .chart-output/*.tgz
           generate_release_notes: true
+
+  promote-latest:
+    needs: chart
+    runs-on: ubuntu-latest
+    steps:
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_PASSWORD }}
+      - name: Resolve version
+        id: ver
+        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+      - name: Promote released images to latest
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          images=(go-agent operator dmtcp mosquitto)
+          declare -A previous_latest=()
+          declare -A promoted=()
+
+          rollback_latest() {
+            local status=$?
+            trap - ERR
+            echo "A :latest promotion failed; restoring every changed tag." >&2
+            for image in "${images[@]}"; do
+              if [[ "${promoted[$image]:-false}" == "true" ]]; then
+                docker buildx imagetools create \
+                  --tag "mycedrive/${image}:latest" \
+                  "mycedrive/${image}@${previous_latest[$image]}" \
+                  || echo "failed to restore mycedrive/${image}:latest; use the recorded digest" >&2
+              fi
+            done
+            exit "$status"
+          }
+
+          for image in "${images[@]}"; do
+            digest=$(docker buildx imagetools inspect "mycedrive/${image}:latest" \
+              --format '{{.Manifest.Digest}}')
+            if [[ -z "$digest" ]]; then
+              echo "refusing to promote without a rollback digest for mycedrive/${image}:latest" >&2
+              exit 1
+            fi
+            previous_latest[$image]="$digest"
+          done
+
+          trap rollback_latest ERR
+          for image in "${images[@]}"; do
+            promoted[$image]=true
+            docker buildx imagetools create \
+              --tag "mycedrive/${image}:latest" \
+              "mycedrive/${image}:${{ steps.ver.outputs.version }}"
+          done
+          trap - ERR
