@@ -3,7 +3,7 @@ entries:
   mycedrive:
   - apiVersion: v2
     appVersion: dev
-    created: "2026-06-12T18:41:23.311003229Z"
+    created: "2026-12-03T22:26:47.618932388Z"
     description: 'MyceDrive Migration Coordinator – deploys the REST API that orchestrates
       stateful Kubernetes pod migration using DMTCP checkpointing. '
     digest: 1553998da5fb4457fc196d8af0b798c5e7174eca95388271470be699ec29dc9c
@@ -25,8 +25,33 @@ entries:
     version: 0.1.0
   mycedrive-operator:
   - apiVersion: v2
+    appVersion: 0.3.0
+    created: "2026-12-03T22:26:47.620150615Z"
+    description: 'MyceDrive Operator – Kubernetes operator orchestrating stateful
+      pod migration (DMTCP process checkpointing + overlayfs volume layers) through
+      MigratableWorkload and Migration CRDs. Embeds the Migration Coordinator REST
+      API consumed by the Execution Agents. '
+    digest: bf53d5dc2aa81c7381c9c2711210997d314e0ab3ad7e06e3907a64aa0cc5a84b
+    home: https://github.com/paulosouzajr/mycedrive-k8s
+    keywords:
+    - migration
+    - dmtcp
+    - checkpoint
+    - stateful
+    - operator
+    maintainers:
+    - name: paulosouzajr
+      url: https://github.com/paulosouzajr
+    name: mycedrive-operator
+    sources:
+    - https://github.com/paulosouzajr/mycedrive-k8s
+    type: application
+    urls:
+    - https://paulosouzajr.github.io/mycedrive-k8s/mycedrive-operator-0.3.0.tgz
+    version: 0.3.0
+  - apiVersion: v2
     appVersion: 0.2.1
-    created: "2026-06-12T18:41:23.312681627Z"
+    created: "2026-12-03T22:26:47.619854904Z"
     description: 'MyceDrive Operator – Kubernetes operator orchestrating stateful
       pod migration (DMTCP process checkpointing + overlayfs volume layers) through
       MigratableWorkload and Migration CRDs. Embeds the Migration Coordinator REST
@@ -51,7 +76,7 @@ entries:
     version: 0.2.1
   - apiVersion: v2
     appVersion: 0.2.0
-    created: "2026-06-12T18:41:23.31214836Z"
+    created: "2026-12-03T22:26:47.61956395Z"
     description: 'MyceDrive Operator – Kubernetes operator orchestrating stateful
       pod migration (DMTCP process checkpointing + overlayfs volume layers) through
       MigratableWorkload and Migration CRDs. Embeds the Migration Coordinator REST
@@ -76,7 +101,7 @@ entries:
     version: 0.2.0
   - apiVersion: v2
     appVersion: dev
-    created: "2026-06-12T18:41:23.311741282Z"
+    created: "2026-12-03T22:26:47.619246847Z"
     description: 'MyceDrive Operator – Kubernetes operator orchestrating stateful
       pod migration (DMTCP process checkpointing + overlayfs volume layers) through
       MigratableWorkload and Migration CRDs. Embeds the Migration Coordinator REST
@@ -99,4 +124,4 @@ entries:
     urls:
     - https://paulosouzajr.github.io/mycedrive-k8s/mycedrive-operator-0.1.0.tgz
     version: 0.1.0
-generated: "2026-06-12T18:41:23.310288853Z"
+generated: "2026-12-03T22:26:47.618400214Z"
