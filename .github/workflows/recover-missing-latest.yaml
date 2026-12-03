@@ -1,0 +1,65 @@
+name: Recover Missing Latest Tag
+
+# This is deliberately limited to a first-time mosquitto :latest promotion.
+# It refuses to overwrite an existing tag, so it is safe to use only after a
+# versioned release has completed successfully.
+on:
+  workflow_dispatch:
+    inputs:
+      release_version:
+        description: Published release version to promote (for example, 0.3.0)
+        required: true
+        type: string
+
+jobs:
+  promote-missing-mosquitto-latest:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate release version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${{ inputs.release_version }}"
+          semver='(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?'
+          if [[ ! "$version" =~ ^${semver}$ ]]; then
+            echo "Release version must be strict MAJOR.MINOR.PATCH SemVer with an optional prerelease suffix." >&2
+            exit 1
+          fi
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_PASSWORD }}
+
+      - name: Refuse to overwrite an existing latest tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          if docker buildx imagetools inspect mycedrive/mosquitto:latest >/dev/null 2>&1; then
+            echo "mycedrive/mosquitto:latest already exists; this recovery workflow only creates a missing tag." >&2
+            exit 1
+          fi
+
+      - name: Promote the immutable release image
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          release_digest=$(docker buildx imagetools inspect "mycedrive/mosquitto:${VERSION}" --format '{{.Manifest.Digest}}')
+          if [[ -z "$release_digest" ]]; then
+            echo "mycedrive/mosquitto:${VERSION} is not available for promotion." >&2
+            exit 1
+          fi
+          docker buildx imagetools create \
+            --tag mycedrive/mosquitto:latest \
+            "mycedrive/mosquitto@${release_digest}"
+          latest_digest=$(docker buildx imagetools inspect mycedrive/mosquitto:latest --format '{{.Manifest.Digest}}')
+          if [[ "$latest_digest" != "$release_digest" ]]; then
+            echo "latest does not resolve to the requested immutable release digest." >&2
+            exit 1
+          fi
