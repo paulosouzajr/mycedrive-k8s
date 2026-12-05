@@ -92,6 +92,9 @@ jobs:
             bash -n "$script"
           done < <(find . -type f -name '*.sh' -not -path './.git/*' -print0)
 
+      - name: Validate Mosquitto image dependencies
+        run: ./scripts/validate-mosquitto-image.sh
+
   images:
     name: Docker image builds
     runs-on: ubuntu-latest
