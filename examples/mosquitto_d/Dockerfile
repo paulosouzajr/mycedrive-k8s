@@ -5,7 +5,7 @@ RUN apt-get update \
   && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt /tmp/requirements.txt
-RUN python3 -m pip install --no-cache-dir -r /tmp/requirements.txt
+RUN python3 -m pip install --break-system-packages --no-cache-dir -r /tmp/requirements.txt
 
 VOLUME ["/mosquitto/data", "/mosquitto/log", "/dmtcp"]
 
@@ -20,4 +20,3 @@ EXPOSE 1883 9001
 
 #CMD ["/dmtcp/bin/dmtcp_launch", "-j", "/usr/sbin/mosquitto"]
 #CMD ["sleep", "100000"]
-
